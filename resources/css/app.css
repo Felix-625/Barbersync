@@ -1,0 +1,87 @@
+@import 'tailwindcss';
+@import '@fontsource/anton/latin-400.css';
+@import '@fontsource/montserrat/latin-400.css';
+@import '@fontsource/montserrat/latin-500.css';
+@import '@fontsource/montserrat/latin-600.css';
+@import '@fontsource/montserrat/latin-700.css';
+
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+@source '../../storage/framework/views/*.php';
+@source '../**/*.blade.php';
+@source '../**/*.js';
+
+/*
+ |--------------------------------------------------------------------------
+ | BarberSync design tokens
+ |--------------------------------------------------------------------------
+ | Change these values once and every screen follows. The palette is taken
+ | from the supplied prototype screens and style guide.
+ */
+@theme {
+    --color-ink: #000000;
+    --color-ivory: #e6e2d1;
+    --color-paper: #ededed;
+    --color-line: #e3e0d0;
+    --color-muted: #7a7a7a;
+
+    --font-display: 'Anton', 'Arial Narrow', sans-serif;
+    --font-sans: 'Montserrat', ui-sans-serif, system-ui, sans-serif;
+
+    --radius-card: 1.25rem;
+}
+
+@layer base {
+    html {
+        scroll-behavior: smooth;
+    }
+
+    body {
+        @apply bg-paper font-sans text-ink antialiased;
+    }
+
+    h1,
+    h2,
+    h3,
+    h4 {
+        @apply font-display uppercase leading-none tracking-tight;
+    }
+
+    ::selection {
+        @apply bg-ivory text-ink;
+    }
+
+    [x-cloak] {
+        display: none !important;
+    }
+}
+
+@layer components {
+    .page-title {
+        @apply font-display text-[clamp(2.5rem,4.5vw,4.5rem)] uppercase leading-[0.88] tracking-[-0.015em];
+    }
+
+    .label {
+        @apply text-[11px] font-semibold uppercase tracking-[0.18em] text-muted;
+    }
+
+    .card {
+        @apply rounded-2xl bg-white;
+    }
+
+    .field {
+        @apply w-full rounded-xl border border-line bg-paper px-4 py-3 text-sm text-ink outline-none transition placeholder:text-muted/70 focus:border-ink focus:ring-2 focus:ring-ink/10;
+    }
+
+    .divider {
+        @apply h-px flex-1 bg-line;
+    }
+
+    .pill {
+        @apply inline-flex items-center justify-center rounded-full;
+    }
+
+    .scrollbar-thin {
+        scrollbar-width: thin;
+        scrollbar-color: #e3e0d0 transparent;
+    }
+}
