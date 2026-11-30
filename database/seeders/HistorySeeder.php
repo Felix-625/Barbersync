@@ -98,6 +98,40 @@ class HistorySeeder extends Seeder
             return;
         }
 
+        // Skip days that already hold their full quota of completed visits, so
+        // re-running the seeder (e.g. on a redeploy) never piles up duplicates.
+        $alreadyCompleted = Appointment::query()
+            ->onDate($date)
+            ->where('status', AppointmentStatus::Completed->value)
+            ->count();
+
+        if ($alreadyCompleted >= $target) {
+            return;
+        }
+
+        $target -= $alreadyCompleted;
+
+        // Slots already reserved on this day (e.g. the "today" board that was seeded
+        // on an earlier day). New history must be placed around them, otherwise the
+        // appointments_no_overlap constraint rejects the insert.
+        $occupied = Appointment::query()
+            ->onDate($date)
+            ->reservingSlot()
+            ->get(['barber_id', 'start_time', 'end_time'])
+            ->groupBy('barber_id')
+            ->map(fn ($rows) => $rows
+                ->map(fn (Appointment $row) => [Time::toMinutes($row->start_time), Time::toMinutes($row->end_time)])
+                ->all())
+            ->all();
+
+        // Receipt numbers are unique per day; continue after any that already exist.
+        $receiptPrefix = 'BS-'.$date->format('Ymd').'-';
+        $sequence = (int) Payment::query()
+            ->where('receipt_no', 'like', $receiptPrefix.'%')
+            ->pluck('receipt_no')
+            ->map(fn (string $receipt) => (int) substr($receipt, -4))
+            ->max();
+
         $cursors = [];
         $exhausted = [];
 
@@ -134,7 +168,15 @@ class HistorySeeder extends Seeder
                 ->sortBy('start_time')
                 ->values();
 
-            $start = $this->avoidBreaks($cursors[$barber->id], $service->duration_minutes, $breaks);
+            $blocked = array_merge(
+                $breaks->map(fn (BarberBreak $break) => [
+                    Time::toMinutes($break->start_time),
+                    Time::toMinutes($break->end_time),
+                ])->all(),
+                $occupied[$barber->id] ?? [],
+            );
+
+            $start = $this->avoidBlocked($cursors[$barber->id], $service->duration_minutes, $blocked);
             $end = $start + $service->duration_minutes;
 
             if ($end > $closeMinutes) {
@@ -149,41 +191,29 @@ class HistorySeeder extends Seeder
             $startTime = Time::fromMinutes($start);
             $endTime = Time::fromMinutes($end);
 
-            $appointment = Appointment::query()
-                ->where('barber_id', $barber->id)
-                ->whereDate('appointment_date', $date)
-                ->where('start_time', $startTime)
-                ->first();
-
-            $attributes = [
+            $appointment = Appointment::create([
                 'customer_id' => $isWalkIn ? null : $customer->id,
                 'walk_in_name' => $isWalkIn ? 'Walk-in' : null,
+                'barber_id' => $barber->id,
+                'appointment_date' => $date->toDateString(),
+                'start_time' => $startTime,
                 'end_time' => $endTime,
                 'status' => AppointmentStatus::Completed,
                 'source' => $isWalkIn ? AppointmentSource::WalkIn : AppointmentSource::Online,
                 'notes' => null,
-            ];
+            ]);
 
-            if ($appointment === null) {
-                $appointment = Appointment::create($attributes + [
-                    'barber_id' => $barber->id,
-                    'appointment_date' => $date->toDateString(),
-                    'start_time' => $startTime,
-                ]);
-            } else {
-                $appointment->update($attributes);
-            }
+            $occupied[$barber->id][] = [$start, $end];
 
-            $appointment->lines()->delete();
             $appointment->services()->attach($service->id, ['price' => $service->price]);
 
-            $sequence = $produced + 1;
+            $sequence++;
             $method = [PaymentMethod::Cash, PaymentMethod::Gcash, PaymentMethod::Card][($produced + $date->dayOfYear) % 3];
 
             Payment::updateOrCreate(
                 ['appointment_id' => $appointment->id],
                 [
-                    'receipt_no' => 'BS-'.$date->format('Ymd').'-'.str_pad((string) $sequence, 4, '0', STR_PAD_LEFT),
+                    'receipt_no' => $receiptPrefix.str_pad((string) $sequence, 4, '0', STR_PAD_LEFT),
                     'amount' => $service->price,
                     'discount' => 0,
                     'method' => $method,
@@ -202,24 +232,26 @@ class HistorySeeder extends Seeder
     }
 
     /**
-     * @param  Collection<int, BarberBreak>  $breaks
+     * Push a slot forward until it clears every blocked [start, end] range
+     * (barber breaks and appointments that already exist), in minutes.
+     *
+     * @param  list<array{0: int, 1: int}>  $blocked
      */
-    private function avoidBreaks(int $start, int $duration, Collection $breaks): int
+    private function avoidBlocked(int $start, int $duration, array $blocked): int
     {
+        usort($blocked, fn (array $a, array $b) => $a[0] <=> $b[0]);
+
         $moved = true;
         $guard = 0;
 
-        while ($moved && $guard < 6) {
+        while ($moved && $guard < 50) {
             $moved = false;
             $guard++;
             $end = $start + $duration;
 
-            foreach ($breaks as $break) {
-                $breakStart = Time::toMinutes($break->start_time);
-                $breakEnd = Time::toMinutes($break->end_time);
-
-                if ($start < $breakEnd && $end > $breakStart) {
-                    $start = $breakEnd;
+            foreach ($blocked as [$blockStart, $blockEnd]) {
+                if ($start < $blockEnd && $end > $blockStart) {
+                    $start = $blockEnd;
                     $moved = true;
 
                     break;
